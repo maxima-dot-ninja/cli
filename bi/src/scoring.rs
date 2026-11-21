@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 /// How far a claim can be trusted, strongest first.
 /// - Verified: bi fetched the page and checked it.
 /// - High: a raw number from Ahrefs or Exa.
-/// - Medium: a model's judgment, or a check that only matched a phrase.
+/// - Medium: a check that only matched a phrase, or a history too short to be sure.
 /// - Low: the data was missing or the check could not run, so a neutral default stands in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Confidence {
@@ -30,14 +30,6 @@ pub enum Trend {
     Growing,
     Flat,
     Falling,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Intensity {
-    High,
-    Medium,
-    Low,
 }
 
 /// One keyword idea from the seed phase.
@@ -101,15 +93,8 @@ pub fn norm_serp(good_results: usize) -> f64 {
     good_results.min(10) as f64 / 10.0
 }
 
-/// High-intensity complaints against the keyword with the most of them.
-pub fn norm_pain(high_quotes: usize, max_high_quotes: usize) -> f64 {
-    if max_high_quotes == 0 {
-        return 0.0;
-    }
-    (high_quotes as f64 / max_high_quotes as f64).min(1.0)
-}
-
-/// The six factors of one keyword, each already 0 to 1.
+/// The five factors of one keyword, each already 0 to 1. Pain quotes are not a factor: bi
+/// collects them unrated, and the skill scores them.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct Factors {
     pub volume: f64,
@@ -117,7 +102,6 @@ pub struct Factors {
     pub cpc: f64,
     pub trend: f64,
     pub serp_quality: f64,
-    pub pain: f64,
 }
 
 impl Factors {
@@ -128,7 +112,6 @@ impl Factors {
             (config.weight_cpc, self.cpc),
             (config.weight_trend, self.trend),
             (config.weight_serp_quality, self.serp_quality),
-            (config.weight_pain, self.pain),
         ];
         round(weighted.iter().map(|(weight, factor)| weight * factor).sum(), 3)
     }
@@ -140,7 +123,6 @@ impl Factors {
             cpc: round(self.cpc, 3),
             trend: round(self.trend, 3),
             serp_quality: round(self.serp_quality, 3),
-            pain: round(self.pain, 3),
         }
     }
 }
@@ -248,8 +230,6 @@ mod tests {
         }
         assert_eq!(norm_cpc(608), 1.0);
         assert_eq!(norm_serp(14), 1.0);
-        assert_eq!(norm_pain(3, 0), 0.0);
-        assert_eq!(norm_pain(3, 6), 0.5);
         assert_eq!(norm_trend(Trend::Growing), 1.0);
         assert_eq!(norm_trend(Trend::Falling), 0.0);
     }
@@ -257,12 +237,11 @@ mod tests {
     #[test]
     fn the_score_is_the_weighted_sum_of_normalized_factors() {
         let config = Config::default();
-        let best = Factors { volume: 1.0, kd: 1.0, cpc: 1.0, trend: 1.0, serp_quality: 1.0, pain: 1.0 };
+        let best = Factors { volume: 1.0, kd: 1.0, cpc: 1.0, trend: 1.0, serp_quality: 1.0 };
         assert_eq!(best.score(&config), 1.0);
         // A huge keyword with nothing else going for it cannot outrank the volume weight.
-        let only_volume =
-            Factors { volume: 1.0, kd: 0.0, cpc: 0.0, trend: 0.0, serp_quality: 0.0, pain: 0.0 };
-        assert_eq!(only_volume.score(&config), 0.3);
+        let only_volume = Factors { volume: 1.0, kd: 0.0, cpc: 0.0, trend: 0.0, serp_quality: 0.0 };
+        assert_eq!(only_volume.score(&config), 0.35);
     }
 
     #[test]

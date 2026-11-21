@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
 
-/// The three keys a run needs, and the six weights the report scores with.
+/// The two keys a run needs, and the five weights the report scores with.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -13,15 +13,11 @@ pub struct Config {
     /// Exa, for the Reddit complaints and the competitor search.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub exa_api_key: String,
-    /// Claude Haiku rates how strong each complaint is, against a fixed rubric.
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub anthropic_api_key: String,
     pub weight_volume: f64,
     pub weight_kd: f64,
     pub weight_cpc: f64,
     pub weight_trend: f64,
     pub weight_serp_quality: f64,
-    pub weight_pain: f64,
 }
 
 impl Default for Config {
@@ -29,13 +25,11 @@ impl Default for Config {
         Self {
             ahrefs_api_key: String::new(),
             exa_api_key: String::new(),
-            anthropic_api_key: String::new(),
-            weight_volume: 0.3,
-            weight_kd: 0.2,
+            weight_volume: 0.35,
+            weight_kd: 0.25,
             weight_cpc: 0.15,
             weight_trend: 0.15,
             weight_serp_quality: 0.1,
-            weight_pain: 0.1,
         }
     }
 }
@@ -45,20 +39,18 @@ impl Default for Config {
 type KeyField = fn(&mut Config) -> &mut String;
 type WeightField = fn(&mut Config) -> &mut f64;
 
-const KEYS: [(&str, KeyField); 3] = [
+const KEYS: [(&str, KeyField); 2] = [
     ("AHREFS_API_KEY", |config| &mut config.ahrefs_api_key),
     ("EXA_API_KEY", |config| &mut config.exa_api_key),
-    ("ANTHROPIC_API_KEY", |config| &mut config.anthropic_api_key),
 ];
 
 /// The weights can live in the vault as well, so they are managed in Settings beside the keys.
-const WEIGHTS: [(&str, WeightField); 6] = [
+const WEIGHTS: [(&str, WeightField); 5] = [
     ("BI_WEIGHT_VOLUME", |config| &mut config.weight_volume),
     ("BI_WEIGHT_KD", |config| &mut config.weight_kd),
     ("BI_WEIGHT_CPC", |config| &mut config.weight_cpc),
     ("BI_WEIGHT_TREND", |config| &mut config.weight_trend),
     ("BI_WEIGHT_SERP_QUALITY", |config| &mut config.weight_serp_quality),
-    ("BI_WEIGHT_PAIN", |config| &mut config.weight_pain),
 ];
 
 /// Always `~/.config/bi/config.toml` (or `$XDG_CONFIG_HOME/bi/`), like every other tool on this
@@ -139,8 +131,7 @@ pub fn missing_help(missing: &[&str]) -> String {
         "bi is missing {}.\n\n\
          Store each one in the vault, where Settings shows it:\n{}\n\n\
          AHREFS_API_KEY is the same key the `ahref` CLI uses, and ahref.env is read when bi.env has none.\n\
-         EXA_API_KEY comes from dashboard.exa.ai → API keys.\n\
-         ANTHROPIC_API_KEY is usually in vaulty.env already, and bi reads it from there.\n\n\
+         EXA_API_KEY comes from dashboard.exa.ai → API keys.\n\n\
          The keys can also go in {path}",
         missing.join(", "),
         lines.join("\n")

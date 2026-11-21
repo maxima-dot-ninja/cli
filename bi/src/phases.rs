@@ -4,10 +4,10 @@
 //! The calls inside a phase run in parallel, so a phase takes about as long as its slowest call.
 //! Ahrefs and Exa calls are paced under their rate limits, and cache hits skip the pacing.
 
-use crate::client::{AhrefsClient, Denied, ExaClient, Haiku, Page, Pages};
+use crate::client::{AhrefsClient, Denied, ExaClient, Page, Pages};
 use crate::config::Config;
 use crate::run::{self, round, say, Mandate};
-use crate::scoring::{self, Confidence, Factors, Intensity, Keyword, Rejected, Trend};
+use crate::scoring::{self, Confidence, Factors, Keyword, Rejected, Trend};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -85,19 +85,6 @@ const PRICING_PATHS: [&str; 2] = ["/pricing", "/plans"];
 const MAX_QUOTES: usize = 30;
 const MIN_QUOTE_CHARS: usize = 40;
 
-/// The fixed rubric Haiku rates every complaint against. Changing a word here changes the cache
-/// key, so every quote is rated again under the new rubric.
-const RUBRIC: &str = "You rate complaints people wrote online, for market research. \
-For every quote, decide two things.\n\n\
-relevant: true only when the writer complains about, or struggles with, the task or product the \
-keyword names. A question with no problem in it, an advert, or a quote about something else is false.\n\n\
-intensity:\n\
-- high: the problem costs the writer something real (money, clients, hours, legal risk), or they say \
-they would pay for, switch to or build a fix, or they are plainly angry.\n\
-- medium: a clear complaint or frustration, with no cost and no strong feeling stated.\n\
-- low: a mild annoyance, a wish, or a neutral mention.\n\n\
-Rate every quote by its index, and skip none.";
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SerpEntry {
     pub keyword: String,
@@ -125,6 +112,7 @@ impl SerpResult {
     }
 }
 
+/// The pain phase writes these unrated. The skill decides which quotes matter and how much.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PainEntry {
     pub keyword: String,
@@ -135,8 +123,6 @@ pub struct PainEntry {
 pub struct Quote {
     pub text: String,
     pub source_url: String,
-    pub intensity: Intensity,
-    pub confidence: Confidence,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -517,29 +503,23 @@ fn path_of(url: &str) -> String {
 // ——— Phase 3: pain ———
 
 pub fn run_pain(run_dir: &Path, config: &Config) -> Result<String> {
-    let (mandate, candidates) = load_candidates(run_dir)?;
+    let (_, candidates) = load_candidates(run_dir)?;
     let exa = ExaClient::new(config)?;
-    let haiku = Haiku::new(config)?;
     say("pain", format!("searching Reddit for complaints about {} keywords", candidates.len()));
 
     let entries = par_map(&candidates, EXA_WORKERS, |keyword| {
-        let entry = pain_for(&exa, &haiku, &keyword.keyword, &mandate)?;
-        let high = entry.quotes.iter().filter(|quote| quote.intensity == Intensity::High).count();
-        say("pain", format!("\"{}\" · {} quotes, {high} high", entry.keyword, entry.quotes.len()));
+        let entry = pain_for(&exa, &keyword.keyword)?;
+        say("pain", format!("\"{}\" · {} quotes", entry.keyword, entry.quotes.len()));
         Ok::<_, anyhow::Error>(entry)
     });
     let entries: Vec<PainEntry> = entries.into_iter().collect::<Result<_>>()?;
     run::write_json(run_dir, "pain.json", &entries)?;
     let quotes: usize = entries.iter().map(|entry| entry.quotes.len()).sum();
-    let high: usize = entries
-        .iter()
-        .flat_map(|entry| &entry.quotes)
-        .filter(|quote| quote.intensity == Intensity::High)
-        .count();
-    Ok(format!("{quotes} relevant quotes, {high} of them high intensity"))
+    Ok(format!("{quotes} quotes, unrated"))
 }
 
-fn pain_for(exa: &ExaClient, haiku: &Haiku, keyword: &str, mandate: &Mandate) -> Result<PainEntry> {
+/// The passages Exa pulled word for word from each Reddit result, deduplicated and capped.
+fn pain_for(exa: &ExaClient, keyword: &str) -> Result<PainEntry> {
     let found =
         exa.search(&format!("\"{keyword} complaints\" OR \"{keyword} frustrated\""), 10, &["reddit.com"])?;
     let urls: Vec<String> = found["results"]
@@ -548,87 +528,24 @@ fn pain_for(exa: &ExaClient, haiku: &Haiku, keyword: &str, mandate: &Mandate) ->
             results.iter().filter_map(|result| result["url"].as_str().map(str::to_string)).collect()
         })
         .unwrap_or_default();
-    let empty = PainEntry { keyword: keyword.to_string(), quotes: Vec::new() };
+    let mut entry = PainEntry { keyword: keyword.to_string(), quotes: Vec::new() };
     if urls.is_empty() {
-        return Ok(empty);
+        return Ok(entry);
     }
 
     let contents = exa.contents(&urls, &format!("people complaining or frustrated about {keyword}"))?;
     let mut seen = HashSet::new();
-    let mut raw: Vec<(String, String)> = Vec::new();
     for result in contents["results"].as_array().into_iter().flatten() {
-        let source = result["url"].as_str().unwrap_or_default().to_string();
+        let source_url = result["url"].as_str().unwrap_or_default();
         for highlight in result["highlights"].as_array().into_iter().flatten().filter_map(Value::as_str) {
             let text = highlight.split_whitespace().collect::<Vec<_>>().join(" ");
             if text.chars().count() >= MIN_QUOTE_CHARS && seen.insert(text.clone()) {
-                raw.push((text, source.clone()));
+                entry.quotes.push(Quote { text, source_url: source_url.to_string() });
             }
         }
     }
-    raw.truncate(MAX_QUOTES);
-    if raw.is_empty() {
-        return Ok(empty);
-    }
-
-    let listed: Vec<String> =
-        raw.iter().enumerate().map(|(index, (text, _))| format!("[{index}] {text}")).collect();
-    let prompt = format!(
-        "Keyword: {keyword}\nAudience: {}\n\nQuotes:\n{}",
-        if mandate.audience.is_empty() { "not given" } else { &mandate.audience },
-        listed.join("\n")
-    );
-    let rated = haiku.judge(RUBRIC, &prompt, rate_tool())?;
-    let mut ratings: HashMap<usize, (bool, Intensity)> = HashMap::new();
-    for rating in rated["ratings"].as_array().into_iter().flatten() {
-        let Some(index) = rating["index"].as_u64() else { continue };
-        let Ok(intensity) = serde_json::from_value::<Intensity>(rating["intensity"].clone()) else {
-            continue;
-        };
-        ratings.insert(index as usize, (rating["relevant"].as_bool().unwrap_or(false), intensity));
-    }
-    let mut quotes: Vec<Quote> = raw
-        .into_iter()
-        .enumerate()
-        .filter_map(|(index, (text, source_url))| {
-            let (relevant, intensity) = ratings.get(&index)?;
-            relevant.then_some(Quote {
-                text,
-                source_url,
-                intensity: *intensity,
-                confidence: Confidence::Medium,
-            })
-        })
-        .collect();
-    quotes.sort_by_key(|quote| quote.intensity);
-    Ok(PainEntry { keyword: keyword.to_string(), quotes })
-}
-
-fn rate_tool() -> Value {
-    json!({
-        "name": "rate_quotes",
-        "description": "Record a rating for every quote, by its index.",
-        "strict": true,
-        "input_schema": {
-            "type": "object",
-            "additionalProperties": false,
-            "required": ["ratings"],
-            "properties": {
-                "ratings": {
-                    "type": "array",
-                    "items": {
-                        "type": "object",
-                        "additionalProperties": false,
-                        "required": ["index", "relevant", "intensity"],
-                        "properties": {
-                            "index": { "type": "integer" },
-                            "relevant": { "type": "boolean" },
-                            "intensity": { "type": "string", "enum": ["high", "medium", "low"] },
-                        },
-                    },
-                },
-            },
-        },
-    })
+    entry.quotes.truncate(MAX_QUOTES);
+    Ok(entry)
 }
 
 // ——— Phase 4: timing ———
@@ -970,13 +887,7 @@ pub fn run_report(run_dir: &Path, config: &Config) -> Result<String> {
     let timing: HashMap<&str, &TimingEntry> =
         timing.iter().map(|entry| (entry.keyword.as_str(), entry)).collect();
 
-    let high_quotes = |keyword: &str| {
-        pain_by
-            .get(keyword)
-            .map_or(0, |entry| entry.quotes.iter().filter(|q| q.intensity == Intensity::High).count())
-    };
     let max_volume = candidates.iter().map(|keyword| keyword.volume).max().unwrap_or(0);
-    let max_high = candidates.iter().map(|keyword| high_quotes(&keyword.keyword)).max().unwrap_or(0);
 
     let mut ranked: Vec<Value> = Vec::new();
     for keyword in &candidates {
@@ -986,14 +897,12 @@ pub fn run_report(run_dir: &Path, config: &Config) -> Result<String> {
         let (trend, trend_confidence) =
             timing.get(name).map_or((Trend::Flat, Confidence::Low), |entry| (entry.trend, entry.confidence));
         let quotes = pain_by.get(name).map_or(0, |entry| entry.quotes.len());
-        let high = high_quotes(name);
         let factors = Factors {
             volume: scoring::norm_volume(keyword.volume, max_volume),
             kd: scoring::norm_kd(keyword.kd.unwrap_or(u32::MAX)),
             cpc: scoring::norm_cpc(keyword.cpc.unwrap_or(0)),
             trend: scoring::norm_trend(trend),
             serp_quality: scoring::norm_serp(good),
-            pain: scoring::norm_pain(high, max_high),
         };
         let confidence = json!({
             "volume": Confidence::High,
@@ -1001,7 +910,6 @@ pub fn run_report(run_dir: &Path, config: &Config) -> Result<String> {
             "cpc": if keyword.cpc.is_some() { Confidence::High } else { Confidence::Low },
             "trend": trend_confidence,
             "serp_quality": serp_confidence(entry.copied()),
-            "pain": if quotes == 0 { Confidence::Low } else { Confidence::Medium },
         });
         ranked.push(json!({
             "keyword": name,
@@ -1015,7 +923,6 @@ pub fn run_report(run_dir: &Path, config: &Config) -> Result<String> {
                 "good_results": good,
                 "checked_results": entry.map_or(0, |entry| entry.results.len()),
                 "quotes": quotes,
-                "high_pain_quotes": high,
             },
             "confidence": confidence,
             "seed": keyword.seed,
@@ -1036,7 +943,7 @@ pub fn run_report(run_dir: &Path, config: &Config) -> Result<String> {
     let pain_quotes: Vec<Value> = order
         .iter()
         .filter_map(|keyword| pain_by.get(keyword))
-        .flat_map(|entry| entry.quotes.iter().map(|quote| json!({ "keyword": entry.keyword, "text": quote.text, "source_url": quote.source_url, "intensity": quote.intensity, "confidence": quote.confidence })))
+        .flat_map(|entry| entry.quotes.iter().map(|quote| json!({ "keyword": entry.keyword, "text": quote.text, "source_url": quote.source_url })))
         .collect();
     let competitor_rows: Vec<Value> = competitors
         .iter()
@@ -1060,7 +967,6 @@ pub fn run_report(run_dir: &Path, config: &Config) -> Result<String> {
             "cpc": config.weight_cpc,
             "trend": config.weight_trend,
             "serp_quality": config.weight_serp_quality,
-            "pain": config.weight_pain,
         },
         "claims_to_check": claims,
         "ranked_opportunities": ranked,
@@ -1118,8 +1024,7 @@ fn serp_row(entry: &SerpEntry) -> Value {
 fn claims_to_check(ranked: &[Value], top: usize) -> Vec<Value> {
     let mut claims = Vec::new();
     for row in ranked.iter().take(top) {
-        let raw = &row["raw"];
-        for factor in ["volume", "kd", "cpc", "trend", "serp_quality", "pain"] {
+        for factor in ["volume", "kd", "cpc", "trend", "serp_quality"] {
             let Ok(confidence) = serde_json::from_value::<Confidence>(row["confidence"][factor].clone())
             else {
                 continue;
@@ -1138,11 +1043,6 @@ fn claims_to_check(ranked: &[Value], top: usize) -> Vec<Value> {
                 ("serp_quality", _) => {
                     "a site refused the check, or a gate was found only by a phrase on the page".to_string()
                 }
-                ("pain", Confidence::Low) => "Exa found no relevant Reddit complaints".to_string(),
-                ("pain", _) => format!(
-                    "Haiku rated {} of {} quotes high against the fixed rubric",
-                    raw["high_pain_quotes"], raw["quotes"]
-                ),
                 ("cpc", _) => "Ahrefs has no CPC for it, so it scores 0".to_string(),
                 _ => "the data was incomplete".to_string(),
             };
@@ -1193,7 +1093,7 @@ fn markdown(report: &Value, mandate: &Mandate) -> String {
     }
 
     out.push_str("\n## Ranked opportunities\n\n");
-    out.push_str("| # | Keyword | Score | Volume | KD | CPC | Trend | Good on page 1 | High-pain quotes |\n");
+    out.push_str("| # | Keyword | Score | Volume | KD | CPC | Trend | Good on page 1 | Pain quotes |\n");
     out.push_str("|---|---|---|---|---|---|---|---|---|\n");
     for row in rows("ranked_opportunities") {
         let raw = &row["raw"];
@@ -1209,13 +1109,13 @@ fn markdown(report: &Value, mandate: &Mandate) -> String {
             text(&raw["trend"]),
             text(&raw["good_results"]),
             text(&raw["checked_results"]),
-            text(&raw["high_pain_quotes"])
+            text(&raw["quotes"])
         ));
     }
 
     out.push_str("\n## What people complain about\n");
     if rows("pain_quotes").is_empty() {
-        out.push_str("\nExa found no relevant complaints.\n");
+        out.push_str("\nExa found no complaints.\n");
     }
     let mut current = String::new();
     let mut shown = 0;
@@ -1231,10 +1131,9 @@ fn markdown(report: &Value, mandate: &Mandate) -> String {
         }
         shown += 1;
         out.push_str(&format!(
-            "> {}\n>\n> — [source]({}) · {}\n\n",
+            "> {}\n>\n> — [source]({})\n\n",
             text(&quote["text"]),
-            text(&quote["source_url"]),
-            text(&quote["intensity"])
+            text(&quote["source_url"])
         ));
     }
 
@@ -1278,13 +1177,12 @@ fn markdown(report: &Value, mandate: &Mandate) -> String {
     out.push_str("\n## Weights\n\n");
     let weights = &report["weights"];
     out.push_str(&format!(
-        "Volume {}, KD {}, CPC {}, trend {}, SERP quality {}, pain {}. Each factor is scaled to 0–1 first.\n",
+        "Volume {}, KD {}, CPC {}, trend {}, SERP quality {}. Each factor is scaled to 0–1 first.\n",
         text(&weights["volume"]),
         text(&weights["kd"]),
         text(&weights["cpc"]),
         text(&weights["trend"]),
-        text(&weights["serp_quality"]),
-        text(&weights["pain"])
+        text(&weights["serp_quality"])
     ));
     out
 }
@@ -1404,21 +1302,13 @@ mod tests {
             },
         ];
         run::write_json(&dir, "serp.json", &serp).unwrap();
-        let quote = |intensity| Quote {
+        let quote = || Quote {
             text: "I lost a client over scope creep".into(),
             source_url: "https://reddit.com/r/x".into(),
-            intensity,
-            confidence: Confidence::Medium,
         };
         let pain = vec![
-            PainEntry {
-                keyword: "scope of work template".into(),
-                quotes: vec![quote(Intensity::High), quote(Intensity::Low)],
-            },
-            PainEntry {
-                keyword: "change order template".into(),
-                quotes: vec![quote(Intensity::High), quote(Intensity::High)],
-            },
+            PainEntry { keyword: "scope of work template".into(), quotes: vec![quote(), quote()] },
+            PainEntry { keyword: "change order template".into(), quotes: vec![quote()] },
         ];
         run::write_json(&dir, "pain.json", &pain).unwrap();
         let months =
@@ -1452,12 +1342,12 @@ mod tests {
         for row in ranked {
             let score = row["score"].as_f64().unwrap();
             assert!((0.0..=1.0).contains(&score));
-            for factor in ["volume", "kd", "cpc", "trend", "serp_quality", "pain"] {
+            for factor in ["volume", "kd", "cpc", "trend", "serp_quality"] {
                 let value = row["factors"][factor].as_f64().unwrap();
                 assert!((0.0..=1.0).contains(&value), "{factor} is {value}");
             }
         }
-        // Change orders: KD 1, growing, 9 good results and the most high-pain quotes beat SOW's volume.
+        // Change orders: KD 1, growing and 9 good results beat SOW's volume.
         assert_eq!(ranked[0]["keyword"], "change order template");
         assert_eq!(ranked[0]["rank"], 1);
         let rejected: Vec<&str> = report["rejected_ideas"]
@@ -1470,6 +1360,9 @@ mod tests {
         let markdown = std::fs::read_to_string(dir.join("report.md")).unwrap();
         assert!(markdown.contains("## Claims to check first"));
         assert!(markdown.contains("| 1 | change order template |"));
+        let quotes = report["pain_quotes"].as_array().unwrap();
+        assert_eq!(quotes.len(), 3);
+        assert!(quotes.iter().all(|quote| quote.get("intensity").is_none()));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

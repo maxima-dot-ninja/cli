@@ -121,8 +121,7 @@ fn show_config(config: &Config) -> Result<Value> {
         + config.weight_kd
         + config.weight_cpc
         + config.weight_trend
-        + config.weight_serp_quality
-        + config.weight_pain;
+        + config.weight_serp_quality;
     let missing = config::missing(config);
     Ok(json!({
         "config_file": path.display().to_string(),
@@ -130,7 +129,6 @@ fn show_config(config: &Config) -> Result<Value> {
         "keys": {
             "AHREFS_API_KEY": state(&config.ahrefs_api_key),
             "EXA_API_KEY": state(&config.exa_api_key),
-            "ANTHROPIC_API_KEY": state(&config.anthropic_api_key),
         },
         "weights": {
             "weight_volume": config.weight_volume,
@@ -138,7 +136,6 @@ fn show_config(config: &Config) -> Result<Value> {
             "weight_cpc": config.weight_cpc,
             "weight_trend": config.weight_trend,
             "weight_serp_quality": config.weight_serp_quality,
-            "weight_pain": config.weight_pain,
             "sum": run::round(sum, 3),
         },
         "runs": run::home()?.join("runs").display().to_string(),

@@ -15,12 +15,7 @@ use std::time::{Duration, Instant};
 
 const AHREFS: &str = "https://api.ahrefs.com/v3";
 const EXA: &str = "https://api.exa.ai";
-const ANTHROPIC: &str = "https://api.anthropic.com/v1/messages";
 const USER_AGENT: &str = concat!("bi/", env!("CARGO_PKG_VERSION"));
-
-/// The model that rates complaints. The rubric is fixed and the answer is cached, so the same
-/// quotes get the same ratings on every run.
-pub const HAIKU: &str = "claude-haiku-4-5";
 
 /// Spaces real calls out so a parallel phase stays under an API's rate limit.
 struct Pace {
@@ -214,63 +209,6 @@ fn read_exa(response: Response, endpoint: &str) -> Result<Value> {
     }
 }
 
-pub struct Haiku {
-    http: Http,
-    api_key: String,
-    pace: Pace,
-}
-
-impl Haiku {
-    pub fn new(config: &Config) -> Result<Self> {
-        if config.anthropic_api_key.is_empty() {
-            bail!(missing_help(&["ANTHROPIC_API_KEY"]));
-        }
-        let http = Http::builder().user_agent(USER_AGENT).timeout(Duration::from_secs(120)).build()?;
-        Ok(Self { http, api_key: config.anthropic_api_key.clone(), pace: Pace::new(200) })
-    }
-
-    /// One forced call to `tool`, and its input as the answer. Only a finished call is cached: a
-    /// call cut off at max_tokens fails, so the next run asks again.
-    pub fn judge(&self, system: &str, prompt: &str, tool: Value) -> Result<Value> {
-        let name = tool["name"].as_str().context("a tool needs a name")?.to_string();
-        let body = json!({
-            "model": HAIKU,
-            "max_tokens": 8192,
-            "temperature": 0,
-            "system": system,
-            "tools": [tool],
-            "tool_choice": { "type": "tool", "name": name },
-            "messages": [{ "role": "user", "content": prompt }],
-        });
-        cache::through(&cache::key("POST", ANTHROPIC, &[], Some(&body)), || {
-            let build = || {
-                self.http
-                    .post(ANTHROPIC)
-                    .header("x-api-key", &self.api_key)
-                    .header("anthropic-version", "2023-06-01")
-                    .json(&body)
-            };
-            let response = send_paced(build, &self.pace).context("POST /v1/messages failed")?;
-            let status = response.status();
-            let text = response.text().unwrap_or_default();
-            if !status.is_success() {
-                bail!("Anthropic answered {status}: {}", reason(&text));
-            }
-            let message: Value =
-                serde_json::from_str(&text).context("Anthropic returned something that is not JSON")?;
-            let stop = message["stop_reason"].as_str().unwrap_or_default();
-            if stop != "tool_use" {
-                bail!("Haiku stopped with `{stop}` before it finished {name}");
-            }
-            message["content"]
-                .as_array()
-                .and_then(|blocks| blocks.iter().find(|block| block["type"] == "tool_use"))
-                .map(|block| block["input"].clone())
-                .with_context(|| format!("Haiku did not call {name}"))
-        })
-    }
-}
-
 /// What one plain fetch of a page found. Free, so never cached: a link that died since the last
 /// run should read as dead now.
 #[derive(Debug, Default)]
@@ -348,7 +286,7 @@ fn short_error(error: &reqwest::Error) -> String {
 }
 
 /// Ahrefs sends a failure as `{"error": "..."}`, as `["Error","Unauthorized"]`, or as plain text,
-/// and Exa and Anthropic send `{"error": ...}`, so all of them read as one line.
+/// and Exa sends `{"error": ...}`, so all of them read as one line.
 fn reason(text: &str) -> String {
     let raw = || text.chars().take(300).collect();
     match serde_json::from_str::<Value>(text) {
