@@ -69,7 +69,7 @@ fn wait(task: &str) -> Output {
 fn carry_on(task: &str, failure: Failure, session: &str) -> Output {
     Output {
         action: "continue_same_session",
-        forbidden: vec!["a new coding, research or sub_agent run for the same task", "telling him the work is read-only"],
+        forbidden: vec!["a new coding or research run for the same task", "telling him the work is read-only"],
         allowed: [vec!["coding with this session", "design with this session"], CHECKS.to_vec()].concat(),
         rationale: format!(
             "The delegated task {} {}. Carry on the same session ({session}) once with `coding` (or `design`) and `session: {session}`, naming exactly what is left and what the earlier answer got wrong. Use the shell and ingest tools only to check its result. If that run also stops short, report what is done and where it stopped.",
@@ -83,7 +83,7 @@ fn carry_on(task: &str, failure: Failure, session: &str) -> Output {
 fn direct(task: &str, failure: Failure) -> Output {
     Output {
         action: "direct_execution",
-        forbidden: vec!["re-delegation", "coding", "research", "sub_agent"],
+        forbidden: vec!["re-delegation", "coding", "research"],
         allowed: CHECKS.to_vec(),
         rationale: format!(
             "The delegated task {} {}, and it ran in no session that can be carried on. Do what the shell and ingest tools can do directly. If the rest needs code changes, say exactly what is left and that the shell cannot build it; never call the work or the project read-only.",
