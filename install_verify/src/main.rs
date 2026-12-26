@@ -7,7 +7,12 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-const LAUNCHD_LABEL: &str = "com.vaulty.daemon";
+// The service vaulty's installer registers (vaulty/bin/replace-daemon `LABEL`), and the arguments
+// launchd starts it with. Both were `com.vaulty.daemon` and `vaulty serve` when this tool was written;
+// once vaulty moved to these, every check reported "no vaulty daemon" while the daemon ran (26 Dec
+// 2026, PID 98368 after the 23:31:48Z install).
+const LAUNCHD_LABEL: &str = "ninja.maxima.vaulty";
+const DAEMON_COMMAND: &str = "vaulty up";
 const PING_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Verify the vaulty daemon after `./bin/install`: PID, binary, start time, and a live ping.
@@ -117,13 +122,13 @@ fn find_pid() -> Result<u32> {
     if let Some(pid) = from_launchd {
         return Ok(pid);
     }
-    let out = Command::new("pgrep").args(["-f", "vaulty serve"]).output().context("running pgrep")?;
+    let out = Command::new("pgrep").args(["-f", DAEMON_COMMAND]).output().context("running pgrep")?;
     let text = String::from_utf8_lossy(&out.stdout);
     let pids: Vec<u32> = text.lines().filter_map(|l| l.trim().parse().ok()).collect();
     match pids.as_slice() {
         [pid] => Ok(*pid),
-        [] => bail!("no vaulty daemon: launchctl has no PID for {LAUNCHD_LABEL} and `vaulty serve` is not running"),
-        many => bail!("multiple `vaulty serve` processes and no launchd PID: {many:?}"),
+        [] => bail!("no vaulty daemon: launchctl has no PID for {LAUNCHD_LABEL} and `{DAEMON_COMMAND}` is not running"),
+        many => bail!("multiple `{DAEMON_COMMAND}` processes and no launchd PID: {many:?}"),
     }
 }
 

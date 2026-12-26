@@ -10,7 +10,7 @@ tools:
   - name: install_verify
     description: >
       Verify the vaulty daemon after an install. Finds the daemon's PID through launchd (falling
-      back to a single `vaulty serve` process), confirms it is running `~/.cargo/bin/vaulty`,
+      back to a single `vaulty up` process), confirms it is running `~/.cargo/bin/vaulty`,
       confirms it started AFTER `install_time`, and runs `ping_command` to prove it is
       responsive. Pass `install_time` as ISO-8601 — the instant `./bin/install` was invoked, NOT
       now — or the start-time check is meaningless and always passes. Leave `ping_command` alone
@@ -55,8 +55,8 @@ kill, or reinstall anything. If it says the install went wrong, fixing that is a
 
 ## What it checks
 
-- **There is exactly one daemon.** The PID comes from `launchctl list com.vaulty.daemon`. If
-  launchd has no PID it falls back to `pgrep -f "vaulty serve"`, and zero or several matches is
+- **There is exactly one daemon.** The PID comes from `launchctl list ninja.maxima.vaulty`. If
+  launchd has no PID it falls back to `pgrep -f "vaulty up"`, and zero or several matches is
   an error, not a guess.
 - **It runs the right binary.** The process's executable is resolved through symlinks and
   compared to the resolved `~/.cargo/bin/vaulty`. `binary_ok` is that comparison.
