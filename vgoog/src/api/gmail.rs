@@ -1,8 +1,10 @@
 use crate::client::GoogleClient;
 use crate::error::Result;
+use reqwest::Method;
 use serde_json::{json, Value};
 
 const BASE: &str = "https://gmail.googleapis.com/gmail/v1/users/me";
+const UPLOAD: &str = "https://gmail.googleapis.com/upload/gmail/v1/users/me";
 
 pub struct GmailApi<'a> {
     client: &'a GoogleClient,
@@ -242,6 +244,13 @@ impl<'a> GmailApi<'a> {
             .await
     }
 
+    /// Creates a draft, or rewrites draft `id`, from a whole RFC 822 message sent as upload media.
+    /// A message with a video attached is megabytes of base64, too big for a JSON `raw`.
+    pub async fn upload_draft(&self, id: Option<&str>, message: Vec<u8>, thread_id: Option<&str>) -> Result<Value> {
+        let (method, url, draft) = upload_target(id, thread_id);
+        self.client.upload_related(method, &url, &draft, message, "message/rfc822").await
+    }
+
     pub async fn send_draft(&self, id: &str) -> Result<Value> {
         let url = format!("{BASE}/drafts/send");
         self.client.post(&url, &json!({ "id": id })).await
@@ -432,6 +441,16 @@ fn draft_message(raw: &str, thread_id: Option<&str>) -> Value {
     }
 }
 
+/// Where an uploaded draft goes and the metadata beside it: POST makes a new one, PUT rewrites `id`.
+/// The thread rides in the metadata, because the media is only the message.
+fn upload_target(id: Option<&str>, thread_id: Option<&str>) -> (Method, String, Value) {
+    let message = thread_id.map_or_else(|| json!({}), |thread| json!({ "threadId": thread }));
+    match id {
+        Some(id) => (Method::PUT, format!("{UPLOAD}/drafts/{id}?uploadType=multipart"), json!({ "id": id, "message": message })),
+        None => (Method::POST, format!("{UPLOAD}/drafts?uploadType=multipart"), json!({ "message": message })),
+    }
+}
+
 /// Build a base64url-encoded RFC 2822 message. The body goes out as multipart/alternative: the text
 /// as written, and an HTML copy where a blank line starts a new `<p>` and a single newline is a
 /// `<br>`. Sent as text/plain alone, the line breaks were left to each client's reflow.
@@ -519,6 +538,19 @@ mod tests {
     #[test]
     fn draft_message_carries_thread_id() {
         assert_eq!(draft_message("r", Some("t1"))["threadId"], "t1");
+    }
+
+    #[test]
+    fn uploaded_draft_rewrites_by_id_and_keeps_its_thread() {
+        let (method, url, draft) = upload_target(Some("r9"), Some("t1"));
+        assert_eq!(method, Method::PUT);
+        assert_eq!(url, format!("{UPLOAD}/drafts/r9?uploadType=multipart"));
+        assert_eq!(draft, json!({ "id": "r9", "message": { "threadId": "t1" } }));
+
+        let (method, url, draft) = upload_target(None, None);
+        assert_eq!(method, Method::POST);
+        assert_eq!(url, format!("{UPLOAD}/drafts?uploadType=multipart"));
+        assert_eq!(draft, json!({ "message": {} }));
     }
 
     fn decode(raw: &str) -> String {

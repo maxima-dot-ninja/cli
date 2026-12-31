@@ -39,6 +39,21 @@ fn upload_form(metadata: &Value, file_bytes: Vec<u8>, mime_type: &str) -> Result
     Ok(Form::new().part("metadata", metadata_part).part("file", file_part))
 }
 
+const RELATED_BOUNDARY: &str = "vgoog_related_boundary";
+
+/// Google's documented `uploadType=multipart` body: the JSON metadata, then the media, as
+/// `multipart/related`. Returns the Content-Type to send with it.
+fn related_body(metadata: &Value, media: Vec<u8>, mime_type: &str) -> Result<(String, Vec<u8>)> {
+    let head = format!(
+        "--{RELATED_BOUNDARY}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{}\r\n--{RELATED_BOUNDARY}\r\nContent-Type: {mime_type}\r\n\r\n",
+        serde_json::to_string(metadata)?
+    );
+    let mut body = head.into_bytes();
+    body.extend(media);
+    body.extend(format!("\r\n--{RELATED_BOUNDARY}--\r\n").as_bytes());
+    Ok((format!("multipart/related; boundary={RELATED_BOUNDARY}"), body))
+}
+
 /// Tries at a rate-limited call, waiting 1, 2, 4, 8 then 16 s between them — about half a minute,
 /// inside the 2 minutes an agent's `google` call is given.
 const RATE_ATTEMPTS: u32 = 6;
@@ -254,6 +269,29 @@ impl GoogleClient {
         self.handle_response(resp).await
     }
 
+    /// A `multipart/related` upload with any method. Gmail rewrites a draft with PUT, and a message
+    /// with a video in it is too big for a JSON `raw`, so it goes up as `message/rfc822` media.
+    pub async fn upload_related(
+        &self,
+        method: Method,
+        url: &str,
+        metadata: &Value,
+        media: Vec<u8>,
+        mime_type: &str,
+    ) -> Result<Value> {
+        let token = self.authorize(url).await?;
+        let (content_type, body) = related_body(metadata, media, mime_type)?;
+        let resp = self
+            .http
+            .request(method, url)
+            .bearer_auth(&token)
+            .header(CONTENT_TYPE, content_type)
+            .body(body)
+            .send()
+            .await?;
+        self.handle_response(resp).await
+    }
+
     pub async fn download(&self, url: &str) -> Result<Vec<u8>> {
         let token = self.authorize(url).await?;
         let resp = self.http.get(url).bearer_auth(&token).send().await?;
@@ -356,5 +394,21 @@ mod tests {
         assert!(head.contains("\r\ncontent-length: "), "{head}");
         assert!(!head.contains("transfer-encoding"), "{head}");
         assert!(body.windows(5).any(|w| w == b"hello"));
+    }
+
+    #[tokio::test]
+    async fn related_upload_puts_metadata_then_media_and_is_measured() {
+        let (head, body) = on_the_wire(|url| {
+            let (content_type, body) = related_body(&json!({ "id": "r1" }), b"From: a\r\n\r\nhi".to_vec(), "message/rfc822").unwrap();
+            Client::new().put(url).header(CONTENT_TYPE, content_type).body(body)
+        })
+        .await;
+        assert!(head.starts_with("put "), "{head}");
+        assert!(head.contains("content-type: multipart/related; boundary=vgoog_related_boundary"), "{head}");
+        assert!(head.contains("\r\ncontent-length: "), "{head}");
+        let body = String::from_utf8(body).unwrap();
+        let metadata = body.find(r#"{"id":"r1"}"#).unwrap();
+        let media = body.find("Content-Type: message/rfc822\r\n\r\nFrom: a\r\n\r\nhi\r\n--vgoog_related_boundary--").unwrap();
+        assert!(metadata < media, "{body}");
     }
 }
