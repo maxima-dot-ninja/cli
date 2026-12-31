@@ -82,6 +82,15 @@ prints the token first, with the exact `release_args`. During a live lease, `rel
 value, and on an action step nobody can release without it. A null token means the claim ends only
 with `done` or when its lease runs out.
 
+## The calendar
+
+ReMail on the Mac is the only writer of plan events to Google Calendar. It puts every step that has a
+date on his Plans calendar: his own timed steps as blocks, a deadline as an all-day "Due:" reminder,
+and a start with no length as a 30-minute event. Each event is private and has no guests. A step's
+notes can end with a `Calendar: <label>` line, such as `Calendar: Check Amex`, and the label is the
+event's title, with the full title and notes in its private description. `plans` writes no events.
+A changed `starts` moves the event on ReMail's next pass.
+
 ## Output
 
 Success prints the API's JSON on stdout. A claim's answer is wrapped as

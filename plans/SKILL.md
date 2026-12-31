@@ -126,6 +126,8 @@ until he approves it.
 4. **Only his steps take time.** A step of his with `starts` and `minutes` is a private block on his
    Plans calendar, which ReMail writes for you. A fixed event, such as a flight or a fitting, has
    `starts` and no `minutes`. Propose block times from his busy times, which the remail skill reads.
+   Every step with a date also goes on that calendar, as the calendar section below says, so give
+   each one a discreet `Calendar:` label when you write it.
 5. **Times are London time.** `"2027-01-29"` as a `due` means the end of that day. `"2027-01-07T18:00"`
    is 18:00 in London.
 6. A wait is one row in `dependencies`: the step that waits, the step it waits for, and
@@ -163,6 +165,11 @@ uses `edit_step`, such as the new delivery date from Parcelpost's email on "New 
 Write a step's `notes` as a short paragraph that says why the step matters, then one `- ` line for
 each thing he should have ready. The API reads them into `why` and `have_ready`, which every client
 shows. Never write a `Chose:` line yourself. The API writes it when a step is done with a `choice`.
+
+End the notes of every dated step with one `Calendar: <label>` line. The label is the title of the
+step's event on his calendar, and the full title and notes go in the event's private description.
+Write it when you build or add the step, because changing an action step's notes later voids its
+approval. The API still reads the line into `why`, so it shows there too.
 
 ## Every action has its own approval
 
@@ -251,6 +258,21 @@ marks the step `uncertain: true`, and `claim` answers 409 `uncertain`. Do none o
 - **Google Calendar is ReMail's.** ReMail on the Mac writes every block and reports back with
   `calendar_seen`. You never write a plan block to Google yourself, and you never call
   `calendar_seen`.
+- **Every dated step is on his calendar, privately.** ReMail puts each step that has a date on his
+  Plans calendar. His own steps with a start and a length are blocks. A step with only a deadline is
+  an all-day "Due:" reminder on its London day. A step with a start and no length, such as an
+  appointment, is a 30-minute event. Every one is private and has no guests, so nobody is invited
+  or emailed, and anyone the calendar is shared with sees only "busy". A pass that finds one made
+  public or given guests makes it private again. A title or description he edited in Google stays.
+- **Give each dated step a clear, discreet label.** A title that could embarrass him on a screen
+  someone else can see gets a short label he still understands, and the details go in the private
+  description. For example:
+  - `Calendar: Check Amex` for "Verify the debt holder directly with Amex".
+  - `Calendar: Find receipts & deadlines` for "Check paper notices and court deadlines".
+  - A step with no label uses its title.
+- **Move a step to move its event.** Change `starts` with `edit_step`. An ISO time with an offset,
+  such as `2026-12-31T15:00:00-05:00`, is exact, and the step keeps its `minutes`, waits and `due`.
+  ReMail writes the new time within a minute. Never move or delete a plan event in Google yourself.
 - When a plan proposed from a step is complete, every client asks him to confirm that step. That
   confirmation is his, so you do not mark it done for him.
 
