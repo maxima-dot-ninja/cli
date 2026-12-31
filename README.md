@@ -1,11 +1,12 @@
 # _cli
 
-Personal command-line tools. One repo, ten independent tools, no shared build.
+Personal command-line tools. One repo, eleven independent tools, no shared build.
 
 | Tool | What it does | Stack | Skill |
 |---|---|---|---|
 | [**merc**](merc/README.md) | The whole Mercury banking API | Rust | ✅ |
 | [**agree**](agree/README.md) | Invoices, agreements and contacts on the Agree API | Rust | ✅ |
+| [**plans**](plans/README.md) | Every Plans operation on the maxima.ninja API — charters, plans, steps, waits, emails and calendar blocks | Rust | ✅ |
 | [**vgoog**](vgoog/README.md) | All of Google Workspace — Gmail, Calendar, Drive, Sheets, Docs | Rust | ✅ |
 | [**pocket**](pocket/README.md) | Export and search recorded conversations | Rust | ✅ |
 | [**waspy**](waspy/README.md) | Read your WhatsApp from the terminal, read-only | Rust | ✅ |
@@ -90,6 +91,21 @@ The agent plans and calls tools one at a time, but never touches the API itself 
 never sees your key — and every change stops for confirmation. Amounts are handled
 in integer cents throughout, because the API bills in cents and sending `50` for
 "$50" charges 50 cents. Full docs: [agree/README.md](agree/README.md).
+
+## plans
+
+Every Plans operation on the maxima.ninja API: charters in his review, approved plans, their steps,
+the waits between steps, the emails behind them and his calendar blocks. ReMail, the phone and the
+web call the same 22 routes, and Eliot calls them through the `plans` skill.
+
+```sh
+plans tools                                  # every operation, read from the API's own route list
+plans call list status=in_review             # any operation directly
+plans call approve id=… updated=… --yes      # his decisions need --yes, which sends as_owner
+```
+
+`--yes` is refused inside a Vaulty job run, so a scheduled sweep never decides for him. Full docs:
+[plans/README.md](plans/README.md).
 
 ## waspy
 
@@ -291,6 +307,9 @@ waspy/bin/install
 
 # pocket — needs rust 1.88+, and node 22+ for search and export
 cargo install --path pocket
+
+# plans — needs rust 1.87+; installs the binary and its Vaulty skill, and is safe to rerun
+plans/install
 ```
 
 ccx is symlinked rather than copied, so edits to it are live immediately.
@@ -361,6 +380,7 @@ config file**, so this one file overrides almost everything. There are two excep
 |---|---|---|
 | **merc** | `MERCURY_API_KEY`, `MERCURY_READ_KEY` (optional), `MERCURY_SANDBOX` | `~/.config/merc/config.toml` |
 | **agree** | `AGREE_API_KEY` | `~/.config/agree/config.toml` |
+| **plans** | `NINJA_API_URL`, `NINJA_API_TOKEN`, read from `~/.vaulty/.secrets/vaulty.env` | — |
 | **pocket** | `POCKET_APP_KEY` | `~/.config/pocket/key` |
 | **phog** | `POSTHOG_PERSONAL_API_KEY`, `POSTHOG_PROJECT_ID`, `POSTHOG_APP_HOST` (optional) | `~/.config/phog/config.toml` |
 | **hku** | `HEROKU_API_KEY`, `HEROKU_TEAM` (optional) | `~/.config/hku/config.json` |
