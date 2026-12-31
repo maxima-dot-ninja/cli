@@ -31,6 +31,8 @@ plans call list status=in_review              # one operation, with key=value ar
 plans call get id=7f3c9a2e-41d8-4b6e-9c05-2a7e1f63d0b4
 plans call build '{"id":"…","purpose":"…","steps":[…],"dry_run":true}'
 plans call approve id=… updated=… --yes       # his decision, so it needs --yes
+plans call claim id=…                         # answers with claim_token first
+plans call release id=… claim_token=…         # gives the step back while the lease lives
 plans call route method=GET path=/plans/new   # a Plans route this build does not list yet
 plans doctor                                  # which API it calls, and whether the token is set
 ```
@@ -41,11 +43,15 @@ reaches it. When the API cannot be reached, `plans tools` prints the built-in ta
 
 ## Who decides
 
-Each operation is a read, a change, a decision, or a decision when the step is his.
+Each operation is a read, a change, a decision, a decision when the step is his, or a decision when
+the step is an uncertain action.
 
 - `approve`, `dismiss` and `return` are his decisions. They are refused without `--yes`.
 - `done`, `undo`, `edit_step` and `remove_wait` are his decisions only on his own steps. Without
   `--yes` they go out as Eliot, and the API answers 403 when the step is his.
+- `release` is his decision only on an uncertain action: an action step whose lease ran out with no
+  done or release. Releasing it says the action did not happen, so without `--yes` the API answers
+  403. `plans` cannot tell an uncertain step from the command line, so the API's 403 is the check.
 - `--yes` sends `as_owner`, which the API reads as his own yes. Pass it only when he asked for that
   exact action on a turn he started.
 - A Vaulty job run sets `VAULTY_JOB_ID`, and `plans` refuses `--yes` whenever it is set. A
@@ -64,10 +70,25 @@ one UUID made from the tool call, every reference to that key in the same body g
 and the answer lists them under `ids`. `write_charter` also fills `vaulty_conversation_id` from
 `VAULTY_CONVERSATION_ID`, so the charter links back to the thread it was written in.
 
+## Actions and approvals
+
+A step of Eliot's that books, pays, sends, shares or deletes carries an `action`, the exact external
+thing with amounts and recipients. Its approval is its one prerequisite owned by `you`, and the API
+enforces that in the database. `claim` needs no `external`, because the API decides from `action`.
+`external: true` is an assertion, and on a step with no action the API answers 409 `needs_action`.
+
+`claim_token` is an opaque string that only the claim's answer carries. `plans` keeps nothing, so it
+prints the token first, with the exact `release_args`. During a live lease, `release` must send that
+value, and on an action step nobody can release without it. A null token means the claim ends only
+with `done` or when its lease runs out.
+
 ## Output
 
-Success prints the API's JSON on stdout. Failure prints one `{"ok":false,…}` object on stderr, with the
-API's whole answer under `api` and a `hint` for what to do next.
+Success prints the API's JSON on stdout. A claim's answer is wrapped as
+`{ "claim_token", "release_args", "result" }`, and a build that named steps with keys as
+`{ "ids", "result" }`. Failure prints one `{"ok":false,…}` object on stderr, with the API's whole
+answer under `api` and a `hint` for what to do next. The hint is chosen by the operation, the status
+and the API's `code`.
 
 | Exit code | Meaning |
 |---|---|

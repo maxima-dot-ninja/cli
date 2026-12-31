@@ -26,17 +26,22 @@ tools:
       build, claim, done) and its arguments in `args`; the reply is the API's JSON. Reads and changes
       are yours to do and report: writing a charter, building an approved plan, adding a step or a
       wait, linking an email, claiming and finishing your own steps. `confirm` is ONLY for his
-      decisions — approve, dismiss and return a charter, and done, undo or giving away on one of HIS
-      steps — and only on a turn he started, when he asked for that exact action. A scheduled job
-      run can never confirm. List before you write a charter, and build with dry_run first.
+      decisions — approve, dismiss and return a charter, done, undo or giving away on one of HIS
+      steps, and releasing an uncertain action after he said it did not happen — and only on a turn
+      he started, when he asked for that exact action. A scheduled job run can never confirm. List
+      before you write a charter, and build with dry_run first. A claim answers with `claim_token`
+      first: keep it, because release needs it.
     argv: [call, "{{op}}", "{{@pairs:args}}", "{{confirm?:--yes}}"]
     timeout_ms: 60000
     error_hint: >
-      Read `api` and `hint` in the reply before doing anything else. 403 means it was his decision:
-      do it only with confirm, after he asked for this exact action. 409 on approve means the charter
-      changed — show him the newer words in `api.plan`. 409 on claim means another run holds the step
-      or it is not ready — do none of its work. 409 cycle names the loop — remove the wrong wait and
-      build again. A timeout means a write may still have happened: read before you write again.
+      Read `api`, `api.code` and `hint` in the reply before doing anything else. 403 means it was his
+      decision: do it only with confirm, after he asked for this exact action. 409 on approve means
+      the charter changed — show him the newer words in `api.plan`. 409 on claim means do none of the
+      step's work: `uncertain` means find out whether it already happened, `needs_approval` means his
+      approval is not done yet, and `needs_action` means declare the action first. A code starting
+      `approval` means one action needs exactly one open approval of his. 409 cycle names the loop —
+      remove the wrong wait and build again. A timeout means a write may still have happened: read
+      before you write again.
     input:
       type: object
       required: [op]
@@ -63,7 +68,9 @@ every date, every "ready" and every "late" on its own clock in London time, so w
 he sees on every client, even while the Mac sleeps.
 
 You do two kinds of work with it. You write charters and build the plans he approves. You also do
-your own steps, such as a booking after he approves the fare, under a claim.
+your own steps, such as a booking after he approves the fare, under a claim. The API holds the rules
+for anything that acts outside his own data, in the database, so a booking happens only after his
+own approval of that exact booking.
 
 ## Who decides
 
@@ -77,8 +84,13 @@ Every operation has one effect, and `plans_operations` shows it.
   to someone else with `edit_step`, and removing a wait on one of his steps with `remove_wait`. On
   your own steps, and on steps owned by someone else such as "HM Passport Office", it is a change.
   The API is the judge. When it answers 403, the step is his.
+- **decide when uncertain** is `release`. Releasing your own step under your claim is a change, with
+  the `claim_token` your claim answered. An action that is uncertain is different, because
+  releasing it says the action did not happen. Only he can say that, so the API answers 403 unless
+  it comes with `confirm`.
 - **A scheduled run never decides.** The sweep builds and does your steps. It never approves,
-  dismisses, returns or marks one of his steps done, whatever the charter says.
+  dismisses, returns or marks one of his steps done, and it never releases an uncertain action,
+  whatever the charter says.
 
 ## Writing a charter
 
@@ -109,7 +121,8 @@ until he approves it.
 1. `get` the plan and read the charter as he approved it. Approval locked it.
 2. Write `purpose`: one sentence that says what counts as done. Every step comes from it.
 3. Write the steps and the waits that get there. Each step has one `owner`: `you`, `eliot`, or a
-   name such as `HM Passport Office`.
+   name such as `HM Passport Office`. A step of yours that books, pays, sends, shares or deletes
+   carries an `action` and one approval step of his, as the next section says.
 4. **Only his steps take time.** A step of his with `starts` and `minutes` is a private block on his
    Plans calendar, which ReMail writes for you. A fixed event, such as a flight or a fitting, has
    `starts` and no `minutes`. Propose block times from his busy times, which the remail skill reads.
@@ -133,8 +146,10 @@ plan, such as the passport, is named by its real id from `get`.
 plans  op=build  args={ "id": "7f3c9a2e-…", "purpose": "Arrive in Milan by Thu 17 Jun …",
   "steps": [ { "id": "approve-flights", "title": "Approve the flights to Milan", "owner": "you",
                "starts": "2027-02-11T19:00", "minutes": 10, "due": "2027-02-19",
-               "if_late": "The £186 fare can change" },
-             { "id": "book-flights", "title": "Eliot books BA 576 and BA 581", "owner": "eliot" } ],
+               "if_late": "The £186 fare can change",
+               "notes": "This is the cheapest fare that lands before the fitting.\n- Your card" },
+             { "id": "book-flights", "title": "Eliot books BA 576 and BA 581", "owner": "eliot",
+               "action": "Book BA 576 and BA 581 for £186 on your card" } ],
   "dependencies": [ { "step_id": "approve-flights", "prerequisite_step_id": "24c8d1b0-…", "delay_minutes": 0 },
                     { "step_id": "book-flights", "prerequisite_step_id": "approve-flights", "delay_minutes": 5 } ],
   "dry_run": true }
@@ -143,33 +158,89 @@ plans  op=build  args={ "id": "7f3c9a2e-…", "purpose": "Arrive in Milan by Thu
 A plan that is built stays built. A later run that finds new work uses `add_step`, and a changed fact
 uses `edit_step`, such as the new delivery date from Parcelpost's email on "New passport arrives".
 
-## Anything that cannot be taken back gets its own approval
+### Notes
 
-Anything that contacts someone, spends his money, shares something or deletes something becomes a
-step of HIS, with its own button, such as "Approve the flights to Milan". The step of yours that
-carries it out waits on that approval step with `delay_minutes: 5`, which is his Undo window.
+Write a step's `notes` as a short paragraph that says why the step matters, then one `- ` line for
+each thing he should have ready. The API reads them into `why` and `have_ready`, which every client
+shows. Never write a `Chose:` line yourself. The API writes it when a step is done with a `choice`.
 
-- **One approval covers exactly one action.** Two bookings need two approval steps.
-- Approving a charter approves no booking, payment or message. It only lets you build the plan and
-  lets ReMail hold private time.
+## Every action has its own approval
+
+An **action** is anything that contacts someone, spends his money, books, shares or deletes. Only a
+step of yours, with owner `eliot`, carries one, in its `action` field. `action` says the exact
+external thing, with amounts and recipients, such as "Book BA 576 and BA 581 for £186 on your
+card". A step with no action only reads or changes his own data, and never acts outside.
+
+Every action step has exactly one **approval**: a step of his, owner `you`, that it waits for with
+`delay_minutes: 5`, which is his Undo window. Give the approval a title that names the same thing,
+such as "Approve the flights to Milan". The API enforces these rules in the database, under row
+locks. A `build` dry run lists every rule its body breaks, and the database's own check answers 409
+`approval`. Every other call answers 409 with the rule's own `code`:
+
+- **The approval is the action's only prerequisite owned by `you`.** At `claim`, none gets
+  `approval_missing`, and two get `approval_several`.
+- **One approval covers exactly one action.** Two bookings need two approval steps. An approval
+  that already approves another action gets `approval_shared`.
+- **Link an approval while it is open.** An approval that is already done when it is linked never
+  counts, so `add_wait`, and `edit_step` giving an action to a step that waits on one, get
+  `approval_done`. A second approval on one action gets `approval_exists`.
+- **`claim` waits for his yes.** The approval must be done and its delay passed, or the claim gets
+  `needs_approval`.
+- **He approves the words he saw.** Changing an action step's `action`, `title`, `notes`,
+  `choices` or `owner` voids its approval, so he approves it again. Those changes are refused while
+  the step is claimed or done, with `action_locked`.
+- **Undo starts it over.** Undo on an action step clears its claim and voids its approval. Undo on
+  an approval whose action is under a live claim answers `started`, because it cannot stop it.
+
+A step that turns out to need an action gets one before you claim it, because the API refuses that
+change on a claimed step: `edit_step` with `action`, then `add_step` for his approval step, then
+`add_wait` from the action to the approval. A later run claims it once he approves.
+
+Approving a charter approves no booking, payment or message. It only lets you build the plan and lets
+ReMail hold private time.
 
 ## Doing your own steps
 
-`due` lists your ready, unclaimed steps under `steps`. For each one:
+`due` lists your ready, unclaimed steps under `steps`, each with its `action`, `recovered` and
+`uncertain`. For each one:
 
-1. **`claim` it first.** Pass `external: true` when the step does something that cannot be taken
-   back, and the API then refuses the claim unless his approval step before it is done. A 409 means
-   another run holds it, or it is done or not ready. Then do none of its work.
-2. Do the work.
-3. Mark it `done`.
-4. When it failed in a way you can see and nothing happened outside, `release` it so the next sweep
-   tries again.
+1. **`claim` it first.** The API reads the step's `action` and decides whether his approval must be
+   done. `external: true` is optional. It asserts that the step acts outside, and on a step with no
+   action it gets 409 `needs_action`. Any 409 means do none of the step's work. `api.code` says why.
+2. **Keep the `claim_token`.** The tool answers
+   `{ "claim_token": …, "release_args": { "id": …, "claim_token": … }, "result": { "step", "recovered",
+   "previous_claim", "claim_token", "action", "approval" } }`. The token is an opaque string that
+   only this answer carries, and reading the step never shows it again. A release during the lease
+   must send exactly that value. On an action step nobody can release a live lease without it, not
+   even his own sign-in, and the API answers 409 `claim_token`. When `claim_token` is null, the API
+   signs none, `release_args` is null too, and this claim ends only with `done` or when its lease
+   runs out.
+3. **Do exactly the `action`**, or the step's title when it has none, and nothing more. Finish
+   within 15 minutes, because that is how long the claim lasts.
+4. Mark it `done`. When the step has `choices`, pass the one you took as `choice`, and the API
+   records it as the pick. When `done` with a `choice` gets 409 `action_locked`, send `done` again
+   without it, and say which choice you took.
+5. When it failed in a way you can see and nothing happened outside, `release` it with
+   `release_args` so the next sweep tries again. With no token, leave the step claimed and say why.
+   Once that lease runs out, an action step is uncertain, and only he can release it.
 
 **When `claim` answers `recovered: true`, an earlier run claimed this step and never finished it.**
-That run may already have booked, paid or sent. A lease running out is never proof the work is safe
-to do again. Check the outcome first: search his mail for the confirmation, or read the booking. If
-it happened, mark the step done and do nothing more. Do it again only when you have seen that it
-did not happen.
+The step has no action, so nothing went outside, but that run may have changed some of his data.
+Look at what it left before you do the work again.
+
+## When an action is uncertain
+
+An action step whose lease ran out with no `done` and no `release` is **uncertain**. The earlier run
+may already have booked, paid or sent, and a lease running out is never proof that it did not. `due`
+marks the step `uncertain: true`, and `claim` answers 409 `uncertain`. Do none of it again.
+
+1. **Find out whether it happened.** Search his mail for the confirmation, or check the booking.
+2. **If it happened, mark it `done`** and do nothing more.
+3. **If you can see it did not happen, or you cannot tell, ask him once.** Say what you checked and
+   what you found. Read the thread first, and ask nothing new when he has not answered yet.
+4. **Only his answer settles it.** When he says it happened, mark it `done`. When he says it did not,
+   `release` it with `confirm` on that turn, and a later claim can run it again. A release without
+   `confirm` gets 403, because releasing an uncertain action says it did not happen.
 
 ## Emails, waits and the calendar
 
@@ -204,4 +275,4 @@ anyone who is not him, sending a message to another person, or spending his mone
 
 **Done here** means the charter is in his review, the approved plan is built, or your step is done
 and marked done. **Irreversible here** are his decisions, which wait for his own yes, and every step
-of yours that books, pays, sends, shares or deletes, which waits for its own approval step.
+of yours with an `action`, which waits for its own approval step.

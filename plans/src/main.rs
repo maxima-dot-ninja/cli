@@ -22,9 +22,13 @@ plans — every Plans operation on the maxima.ninja api
                                        a Plans route this build does not list yet
   plans doctor                         which api it calls, and whether the token is set
 
-Only he decides. approve, dismiss and return, and done, undo and giving away on one of his own
-steps, need --yes, which sends as_owner. Pass it only when he asked for that exact action on a turn
-he started. A Vaulty job run never sends it.
+Only he decides. approve, dismiss and return, done, undo and giving away on one of his own steps,
+and release on an action whose last lease ran out unsettled, need --yes, which sends as_owner. Pass
+it only when he asked for that exact action on a turn he started. A Vaulty job run never sends it.
+
+A claim answers with claim_token first. release needs exactly that value while the lease lives, and
+reading the step never shows it again. A null claim_token means the claim ends only with done or
+when its lease runs out.
 
 Exit codes:
   1  the api refused, answered something unreadable, or could not be reached
