@@ -78,6 +78,32 @@ fn thread_of(args: &Value) -> Option<&str> {
         .filter(|id| !id.trim().is_empty())
 }
 
+/// The message from `raw_file`: a whole RFC 822 message on disk, not base64. A message with an
+/// attachment does not fit in an argument — argv stops at 1 MB on macOS, and a 6 MB video is 8 MB of
+/// base64.
+fn raw_file(args: &Value) -> Result<Option<Vec<u8>>> {
+    let Some(path) = str_opt(args, "raw_file").filter(|path| !path.trim().is_empty()) else { return Ok(None) };
+    let message = std::fs::read(path).map_err(|e| VgoogError::Other(format!("could not read raw_file {path}: {e}")))?;
+    if message.is_empty() {
+        return Err(VgoogError::Other(format!("raw_file {path} is empty, and Gmail would save a blank draft")));
+    }
+    Ok(Some(message))
+}
+
+/// Creates a draft, or rewrites draft `id`. A `raw_file` goes up through Gmail's upload endpoint;
+/// every other shape goes as a JSON `raw`.
+async fn draft(api: &GmailApi<'_>, id: Option<&str>, args: &Value) -> Result<Value> {
+    let thread = thread_of(args);
+    if let Some(message) = raw_file(args)? {
+        return api.upload_draft(id, message, thread).await;
+    }
+    let raw = raw_message(args)?;
+    match id {
+        Some(id) => api.update_draft(id, &raw, thread).await,
+        None => api.create_draft(&raw, thread).await,
+    }
+}
+
 pub async fn execute(client: &GoogleClient, action: &str, args: Value) -> Result<Value> {
     let api = GmailApi::new(client);
     match action {
@@ -166,8 +192,8 @@ pub async fn execute(client: &GoogleClient, action: &str, args: Value) -> Result
         "delete_label" => api.delete_label(str_field(&args, "id")).await,
         "list_drafts" => api.list_drafts(u32_field(&args, "max_results", 20), str_opt(&args, "page_token")).await,
         "get_draft" => api.get_draft(str_field(&args, "id"), str_opt(&args, "format").unwrap_or("full")).await,
-        "create_draft" => api.create_draft(&raw_message(&args)?, thread_of(&args)).await,
-        "update_draft" => api.update_draft(str_field(&args, "id"), &raw_message(&args)?, thread_of(&args)).await,
+        "create_draft" => draft(&api, None, &args).await,
+        "update_draft" => draft(&api, Some(str_field(&args, "id")), &args).await,
         "send_draft" => api.send_draft(str_field(&args, "id")).await,
         "delete_draft" => api.delete_draft(str_field(&args, "id")).await,
         "get_vacation_settings" => api.get_vacation_settings().await,
@@ -242,5 +268,20 @@ mod tests {
         assert_eq!(thread_of(&json!({ "message": { "raw": "abc", "threadId": "t1" } })), Some("t1"));
         assert_eq!(thread_of(&json!({ "raw": "abc", "thread_id": " " })), None);
         assert_eq!(thread_of(&json!({ "raw": "abc" })), None);
+    }
+
+    #[test]
+    fn raw_file_is_read_whole_and_never_blank() {
+        let dir = std::env::temp_dir().join(format!("vgoog-raw-file-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (full, empty) = (dir.join("full.eml"), dir.join("empty.eml"));
+        std::fs::write(&full, b"From: a\r\n\r\nhi").unwrap();
+        std::fs::write(&empty, b"").unwrap();
+
+        assert_eq!(raw_file(&json!({ "raw_file": full })).unwrap(), Some(b"From: a\r\n\r\nhi".to_vec()));
+        assert_eq!(raw_file(&json!({ "raw": "abc" })).unwrap(), None);
+        assert!(raw_file(&json!({ "raw_file": empty })).is_err());
+        assert!(raw_file(&json!({ "raw_file": dir.join("missing.eml") })).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

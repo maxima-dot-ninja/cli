@@ -227,7 +227,9 @@ verified-reply-draft --message-id <id> --body "Looks good to me. Ship it."
 ```
 
 `create_draft` stays for a NEW email that answers nothing. Give it `raw`. To file a draft in an
-existing thread, pass `thread_id` too, because Gmail ignores the reply headers without it.
+existing thread, pass `thread_id` too, because Gmail ignores the reply headers without it. For a
+message with an attachment, pass `raw_file` (the path of the whole RFC 2822 message, not base64)
+instead of `raw`, because the base64 is too big for an argument. `update_draft` takes it too.
 
 ## Gotchas
 

@@ -498,6 +498,8 @@ Arguments use snake_case names, but Google's camelCase spellings work too. vgoog
 
 `send_message`, `create_draft` and `update_draft` accept the message in any of three shapes. You can pass `raw` with the full RFC 2822 message base64url-encoded, pass Gmail's own `{"message":{"raw":"..."}}`, or pass `to`, `subject`, `body` and optionally `cc` and `bcc` as plain text, either at the top level or under `message`. vgoog builds the RFC 2822 message from the plain fields itself, as multipart/alternative with a text/plain part and a text/html part. In the HTML part a blank line starts a new paragraph and a single newline is a line break, so every newline in `body` shows in Gmail. A call with none of these is refused, so Gmail never saves a blank draft.
 
+`create_draft` and `update_draft` also take `raw_file`, the path of a whole RFC 2822 message on disk (not base64). Use it for a message with an attachment, which is too big for an argument: macOS stops argv at 1 MB. vgoog sends the file through Gmail's upload endpoint as `message/rfc822`, and `thread_id` still files the draft in its thread.
+
 `modify_message`, `modify_thread` and `batch_modify_messages` refuse to run without `add_labels` or `remove_labels`. Gmail's own error for that case reads like a missing permission, so vgoog names the missing argument instead.
 
 `exec` reaches every API method except Drive's `upload_file`, `update_file_content`, `download_file` and `export_file`, so file uploads still go through the TUI's Upload action.
