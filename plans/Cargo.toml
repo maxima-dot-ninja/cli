@@ -1,0 +1,11 @@
+[package]
+name = "plans"
+version = "0.1.0"
+edition = "2021"
+description = "Every Plans operation on the maxima.ninja API, as one command per call, for Eliot and for a terminal"
+
+[dependencies]
+vaultykeys = { path = "../vaultykeys" }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+uuid = { version = "1", features = ["v5"] }

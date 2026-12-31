@@ -1,0 +1,88 @@
+#!/usr/bin/env bash
+# Install the plans command line and its Vaulty skill. Run it again after any change to either.
+#
+#   plans/install   build plans for release, install it as ~/.cargo/bin/plans, put SKILL.md in the
+#                   vault's skills/plans/, where Vaulty reads it live, and file it under "Run my day"
+#                   in skills/groups.json when it is in no group yet
+#
+# PLANS_BIN_DIR installs the binary somewhere else. The vault is found the way Vaulty finds it:
+# VAULT_DIR, then ~/.vaulty/vault_dir, then ~/dev/vaulty. The skill reads NINJA_API_URL and
+# NINJA_API_TOKEN from ~/.vaulty/.secrets/vaulty.env, which Vaulty already holds.
+#
+# Each file is replaced whole, by a rename, so a run that stops halfway leaves the old one working.
+# A skill Vaulty does not mount is put back as it was, and the run fails. Two runs never overlap.
+set -euo pipefail
+cd "$(dirname "$0")"
+LOCK="${TMPDIR:-/tmp}/plans-install.lock"
+[ -n "${PLANS_LOCKED:-}" ] || PLANS_LOCKED=1 exec lockf -k "$LOCK" ./install "$@"
+
+die() { printf 'error: %s\n' "$*" >&2; exit 1; }
+
+BIN_DIR="${PLANS_BIN_DIR:-$HOME/.cargo/bin}"
+VAULT="${VAULT_DIR:-$(cat "$HOME/.vaulty/vault_dir" 2>/dev/null || echo "$HOME/dev/vaulty")}"
+SKILL_DIR="$VAULT/skills/plans"
+GROUPS="$VAULT/skills/groups.json"
+BUILT="${CARGO_TARGET_DIR:-target}/release/plans"
+
+echo "▸ building plans for release"
+cargo build --release --locked
+[ -x "$BUILT" ] || die "the build finished, but there is no $BUILT"
+
+echo "▸ installing it as $BIN_DIR/plans"
+mkdir -p "$BIN_DIR"
+install -m 755 "$BUILT" "$BIN_DIR/.plans.new"
+mv -f "$BIN_DIR/.plans.new" "$BIN_DIR/plans"
+"$BIN_DIR/plans" --version >/dev/null || die "$BIN_DIR/plans does not run"
+echo "✓ $("$BIN_DIR/plans" --version)"
+
+echo "▸ installing the skill in $SKILL_DIR"
+mkdir -p "$SKILL_DIR"
+[ -f "$SKILL_DIR/SKILL.md" ] && cp -p "$SKILL_DIR/SKILL.md" "$SKILL_DIR/.SKILL.md.before"
+cp SKILL.md "$SKILL_DIR/.SKILL.md.new"
+mv -f "$SKILL_DIR/.SKILL.md.new" "$SKILL_DIR/SKILL.md"
+
+# The group is his to change, so a plans entry he already filed somewhere is left where it is.
+if [ -f "$GROUPS" ] && command -v python3 >/dev/null; then
+  python3 -I - "$GROUPS" <<'PY'
+import json, os, sys
+path = sys.argv[1]
+with open(path) as f:
+    data = json.load(f)
+groups = data.setdefault("groups", [])
+if any("plans" in g.get("items", []) for g in groups):
+    print("✓ plans is already in a skill group")
+    sys.exit(0)
+home = next((g for g in groups if g.get("name") == "Run my day"), None)
+if home is None:
+    home = {"name": "Run my day", "items": []}
+    groups.append(home)
+home.setdefault("items", []).append("plans")
+temp = path + ".tmp"
+with open(temp, "w") as f:
+    f.write(json.dumps(data, indent=2) + "\n")
+os.replace(temp, path)
+print("✓ filed plans under Run my day")
+PY
+fi
+
+if ! command -v vaulty >/dev/null; then
+  rm -f "$SKILL_DIR/.SKILL.md.before"
+  echo "✓ skill installed; vaulty is not on this PATH, so it was not checked"
+  exit 0
+fi
+state="$(VAULT_DIR="$VAULT" PATH="$BIN_DIR:$PATH" vaulty skills 2>/dev/null | awk '$1 == "plans" { $1 = ""; sub(/^ +/, ""); print }')"
+case "$state" in
+  mounted*)
+    rm -f "$SKILL_DIR/.SKILL.md.before"
+    echo "✓ Vaulty mounts it: $state"
+    ;;
+  *)
+    if [ -f "$SKILL_DIR/.SKILL.md.before" ]; then
+      mv -f "$SKILL_DIR/.SKILL.md.before" "$SKILL_DIR/SKILL.md"
+      die "Vaulty does not mount the new skill (${state:-not listed}), so the one before it was put back"
+    fi
+    rm -f "$SKILL_DIR/SKILL.md"
+    rmdir "$SKILL_DIR" 2>/dev/null || true
+    die "Vaulty does not mount the skill (${state:-not listed}), so it was taken out again"
+    ;;
+esac
